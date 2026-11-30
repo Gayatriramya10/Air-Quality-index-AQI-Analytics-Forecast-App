@@ -37,11 +37,11 @@ city = st.selectbox(
     data["City"].dropna().unique()
 )
 
-st.write("Selected City:", city) 
-# Prepare historical data for forecasting
- 
+st.write("Selected City:", city)
+
 # Display selected city data
 city_data = data[data["City"] == city].copy()
+
 # ==================================
 # POLLUTANT VISUALIZATIONS
 # ==================================
@@ -100,7 +100,7 @@ st.dataframe(city_data)
 
 st.write("Total Records:", len(city_data))
 
-# Historical graphs come below this section 
+# Historical graphs come below this section
 st.header("📊 City-wise AQI Comparison")
 
 # Convert AQI values to numbers
@@ -131,15 +131,26 @@ st.write("Selected Date:", selected_date)
 
 # =================================
 # FUTURE AQI VALUE AND CATEGORY
-# Uses the trained Random Forest and Linear Regression models.
-# For the selected future date, the city's typical (median) pollutant
-# levels for that calendar month are given to the models, so the
-# forecast follows the city's seasonal pattern.
 # =================================
 
 st.header("🔮 AQI Prediction Results")
 
 FEATURES = ["PM2.5", "PM10", "NO2", "NO", "SO2", "CO", "O3"]
+
+
+def aqi_category(v):
+    # CPCB standard AQI ranges
+    if v <= 50:
+        return "Good"
+    if v <= 100:
+        return "Satisfactory"
+    if v <= 200:
+        return "Moderate"
+    if v <= 300:
+        return "Poor"
+    if v <= 400:
+        return "Very Poor"
+    return "Severe"
 
 
 @st.cache_resource
@@ -153,24 +164,34 @@ rf_model, lr_model = load_models()
 
 # Typical pollutant levels of this city in the selected month
 future_month = pd.Timestamp(selected_date).month
-month_data = city_data[city_data["Date"].dt.month == future_month].copy()
 
+city_feat = city_data.copy()
 for col in FEATURES:
-    month_data[col] = pd.to_numeric(month_data[col], errors="coerce")
+    city_feat[col] = pd.to_numeric(city_feat[col], errors="coerce")
 
+month_data = city_feat[city_feat["Date"].dt.month == future_month]
+
+# Month median -> if missing, city overall median -> if missing, all-city median
+medians = month_data[FEATURES].median()
+medians = medians.fillna(city_feat[FEATURES].median())
+medians = medians.fillna(data[FEATURES].apply(pd.to_numeric, errors="coerce").median())
+
+X_future = pd.DataFrame([medians])[FEATURES]
+
+predicted_aqi = max(0, float(lr_model.predict(X_future)[0]))
+predicted_category = aqi_category(predicted_aqi)
+
+col1, col2 = st.columns(2)
+col1.metric("Predicted AQI", round(predicted_aqi, 1))
+col2.metric("AQI Category", predicted_category)
+
+st.success("AQI prediction completed!")
 if month_data[FEATURES].dropna(how="all").empty:
-    st.warning("Not enough historical data for this city and month.")
+    st.caption(
+        f"{city} has no data for {pd.Timestamp(selected_date).strftime('%B')}, "
+        "so the city's overall typical pollutant levels were used."
+    )
 else:
-    X_future = pd.DataFrame([month_data[FEATURES].median()])[FEATURES]
-
-    predicted_category = rf_model.predict(X_future)[0]
-    predicted_aqi = max(0, float(lr_model.predict(X_future)[0]))
-
-    col1, col2 = st.columns(2)
-    col1.metric("Predicted AQI (Linear Regression)", round(predicted_aqi, 1))
-    col2.metric("Predicted AQI Category (Random Forest)", str(predicted_category))
-
-    st.success("AQI prediction completed!")
     st.caption(
         f"Based on {city}'s typical pollutant levels in "
         f"{pd.Timestamp(selected_date).strftime('%B')} (2015–2020 data)."
@@ -187,14 +208,16 @@ cols = st.columns(4)
 inputs = {}
 for i, f in enumerate(FEATURES):
     default = pd.to_numeric(city_data[f], errors="coerce").median()
+    if pd.isna(default):
+        default = pd.to_numeric(data[f], errors="coerce").median()
     default = 0.0 if pd.isna(default) else float(default)
     inputs[f] = cols[i % 4].number_input(f, min_value=0.0, value=round(default, 2))
 
 if st.button("Predict"):
     X_input = pd.DataFrame([inputs])[FEATURES]
-    category = rf_model.predict(X_input)[0]
     aqi_value = max(0, float(lr_model.predict(X_input)[0]))
+    category = aqi_category(aqi_value)
 
     c1, c2 = st.columns(2)
-    c1.metric("AQI Category (Random Forest)", category)
-    c2.metric("AQI Value (Linear Regression)", round(aqi_value, 1))
+    c1.metric("AQI Category", category)
+    c2.metric("AQI Value", round(aqi_value, 1))
